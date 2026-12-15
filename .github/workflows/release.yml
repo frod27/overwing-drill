@@ -56,7 +56,7 @@ jobs:
             ghcr.io/frod27/overwing-drill:latest
           labels: |
             org.opencontainers.image.source=https://github.com/frod27/overwing-drill
-            org.opencontainers.image.description=Runs an Overwing Radar fire drill in your own staging environment
+            org.opencontainers.image.description=Runs an Overwing Harrier fire drill in your own staging environment
             org.opencontainers.image.licenses=MIT
       # Signed build provenance for the digest both tags point at: which repository, workflow and
       # commit built it. Check an image before running it with:

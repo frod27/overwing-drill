@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * overwing-drill: run a Radar fire drill in your own staging environment.
+ * overwing-drill: run a Harrier fire drill in your own staging environment.
  *
  *   overwing-drill keygen  [--out <dir>]                       make the key pair a scope is signed with
  *   overwing-drill sign    --scope <file> --key <private.pem>  sign a scope file

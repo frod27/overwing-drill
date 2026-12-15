@@ -1,6 +1,6 @@
 # overwing-drill
 
-Runs an [Overwing Radar](https://overwing.ai/radar) fire drill in your own staging environment: a
+Runs an [Overwing Harrier](https://overwing.ai/harrier) fire drill in your own staging environment: a
 small fleet of agents with independent, harmless tasks on your shared surfaces, reporting what they
 do there to Overwing. The report says which surfaces let coordination emerge, how fast, which
 detectors fired, and what your own monitoring missed.
@@ -11,7 +11,7 @@ and list on the surfaces the scope names, and has no other tool.
 This runs inside your environment, so the whole of it is here to read before you run it. It has no
 dependencies for a scripted fleet.
 
-The full walk-through is the [drill runbook](https://overwing.ai/radar/drill-runbook).
+The full walk-through is the [drill runbook](https://overwing.ai/harrier/drill-runbook).
 
 ## Get it
 
