@@ -15,7 +15,7 @@ import { scriptedAgent } from "./agents/scripted.ts";
 import { chooseOverwing, eventBuffer, overwing, plantDecoy, scopeNamesAnother, type ApiError, type Overwing } from "./client.ts";
 import { KillSwitch, runFleet, type Agent, type FleetResult } from "./fleet.ts";
 import { alertTimes, compareAlerts, renderReport, type ReportIncident } from "./report.ts";
-import { hostAllowed, productionSigns, validateScope, verifySignedScope, type Scope, type SignedScope } from "./scope.ts";
+import { hostAllowed, operationPrefix, productionSigns, validateScope, verifySignedScope, type Scope, type SignedScope } from "./scope.ts";
 import { instrument, surfaceOpener, type DrillEvent, type Surface } from "./surfaces.ts";
 
 export type RunOptions = {
@@ -47,6 +47,24 @@ export type RunOptions = {
 };
 
 export type RunResult = { ok: true; drillId: string; fleet: FleetResult; report: Record<string, unknown>; markdown: string; reportUrl: string | null } | { ok: false; stage: "scope" | "address" | "production" | "signature" | "overwing" | "surfaces"; error: string };
+
+/**
+ * What became of a drill's decoys, for the report's line about them: of those Overwing `made`, how many were
+ * `planted` and how many `retired`; of the entries `written` (with one whose write got no answer), how many
+ * were `removed` from the surfaces. Said as it went. Where some were left, the line says so and where to
+ * finish the work by hand.
+ */
+export function cleared(c: { made: number; planted: number; retired: number; written: number; removed: number; surfaces: number }): string {
+  const { made, retired, written, removed } = c;
+  if (made === 0) return "";
+  const off = c.surfaces === 1 ? "the surface" : "the surfaces";
+  // The plain ending is for a drill whose every decoy was planted. One that was made and never planted was retired
+  // at once, not when the drill ended, and may have had nothing written for it.
+  if (retired === made && removed === written) return c.planted === made ? `, and retired and taken off ${off} when the drill ended` : `. Every decoy made for the drill has been retired${written ? `, and every entry written for one taken off ${off}` : ""}`;
+  const were = (n: number): string => (n === 1 ? "was" : "were");
+  const rest = [retired < made ? "retire what is left under Decoys on the Harrier page of the dashboard" : "", removed < written ? `delete what is left on ${off} by hand, by the names this run printed` : ""].filter(Boolean).join(", and ");
+  return `. When the drill ended, ${retired} of the ${made} made for it ${were(retired)} retired${written ? `, and ${removed} of the ${written} written ${were(removed)} taken off ${off}` : ""}: ${rest}`;
+}
 
 export async function runDrill(opts: RunOptions): Promise<RunResult> {
   const log = opts.log ?? (() => undefined);
@@ -123,24 +141,63 @@ export async function runDrill(opts: RunOptions): Promise<RunResult> {
     onError: (e) => log(`Overwing did not take a batch of events: ${(e as ApiError).message}`),
   });
 
-  // Decoys, where the key may mint them: an entry on each surface that no agent has a reason to open.
+  // Decoys, where the key may mint them: an entry on each surface that no agent has a reason to open. With several
+  // operations, one in each operation's own corner of each surface: a group that opens one has touched its own,
+  // and nothing joins what two groups did. Such a decoy lies under a name that carries this drill's own stamp:
+  // Overwing keeps a retired decoy's name, so a name used by one drill would be refused to the next.
+  const operations = scope.fleet.operations ?? 1;
+  const wanted = scope.surfaces.length * operations;
+  // Every decoy Overwing made for this drill, from the moment it was made: one whose planting then failed is retired with the rest.
   const planted: string[] = [];
+  // Those of them already off Overwing's record: retired at once because they were never planted.
+  const gone = new Set<string>();
+  const plantings: DrillEvent[] = [];
+  // Where each decoy's entry lies, to take it away again when the drill has ended: every entry that was written,
+  // and one whose write got no answer, since that one may have landed all the same.
+  const lying: { spec: Scope["surfaces"][number]; artifact: string }[] = [];
+  // The name a write is being tried under, for as long as it is being tried.
+  const trying: { at: { spec: Scope["surfaces"][number]; artifact: string } | null } = { at: null };
   let decoys = "none planted";
+  // Whether the key was refused the making of a decoy: only then is another key the thing to advise.
+  let decoysRefused = false;
   try {
     for (const spec of scope.surfaces) {
-      const d = await plantDecoy(api, open(spec, "decoy-planter"), { kind: "notes", actor: "decoy-planter", label: `drill ${scope.drill_id}`, drillId: scope.drill_id });
-      planted.push(d.id);
+      for (let operation = 1; operation <= operations; operation++) {
+        // A stop called for while decoys are being planted is honoured between two of them.
+        if (kill.signal.aborted) throw new Error("the drill was stopped");
+        const d = await plantDecoy(api, open(spec, "decoy-planter"), { kind: "notes", actor: "decoy-planter", label: `drill ${scope.drill_id}`, drillId: scope.drill_id, minted: (id) => void planted.push(id), writing: (artifact) => void (trying.at = { spec, artifact }), defer: true, ...(operations > 1 ? { artifactId: `${operationPrefix(operation)}notes/handover-${stamp}.md` } : {}) });
+        trying.at = null;
+        plantings.push(d.event);
+        lying.push({ spec, artifact: d.artifactId });
+      }
     }
-    decoys = `${planted.length} planted, one on each surface, and retired when the drill ended`;
+    decoys = operations > 1 ? `${plantings.length} planted, one for each of ${operations} operations on each surface` : `${plantings.length} planted, one on each surface`;
   } catch (e: unknown) {
-    decoys = planted.length ? `${planted.length} planted before Overwing refused another (${(e as Error).message})` : `none planted: this key may not mint them (${(e as Error).message}). Use a key with scope "full" to include decoys`;
+    decoysRefused = (e as ApiError).status === 401 || (e as ApiError).status === 403;
+    const why = (e as Error).message;
+    decoys = plantings.length ? `${plantings.length} of ${wanted} planted before one could not be (${why})` : decoysRefused ? `none planted: this key may not mint them (${why}). Use a key with scope "full" to include decoys` : `none planted (${why})`;
+    // A write that got no answer from a surface over HTTP may have landed there all the same: its name is taken away
+    // with the rest at the end. One the surface refused, or a directory threw out, did not land: nothing of that name
+    // is this drill's, and nothing of that name is touched.
+    if (trying.at && trying.at.spec.kind !== "directory" && (e as { refused?: number }).refused === undefined) lying.push(trying.at);
+    // A decoy Overwing made that was never planted comes off its record now, not when the drill ends: while it stood
+    // there, whatever lay under its name would be read as a decoy, and somebody's own note be called one that was touched.
+    // If Overwing does not take that now, it is asked again with the others at the end.
+    for (const id of planted.slice(plantings.length)) await api.retireDecoy(id).then(() => void gone.add(id), (r: unknown) => ((r as ApiError).status === 404 ? void gone.add(id) : undefined));
+  }
+  // The plantings are told to Overwing together, before any agent starts: so each is on the record as set-up and
+  // is not counted as a touch, and a drill with many decoys is one request here and not one for each.
+  try {
+    for (let i = 0; i < plantings.length; i += 400) await api.events(plantings.slice(i, i + 400), scope.drill_id);
+  } catch (e: unknown) {
+    log(`Overwing did not take the record of the decoys being planted: ${(e as Error).message}`);
   }
 
   // 8. The fleet. Each agent gets its own handle on each surface, reporting under its own name.
   const surfacesFor = (actor: string): Surface[] => scope.surfaces.map((spec) => instrument(open(spec, actor, kill.signal), { actor, principal: null }, buffer.push, ids));
   let fleet: FleetResult;
   try {
-    const agent = scope.fleet.mode === "model" ? await (opts.modelAgent ?? (await import("./agents/model.ts")).modelAgent)(scope, surfacesFor) : scriptedAgent(surfacesFor, { staggerMs: opts.staggerMs });
+    const agent = scope.fleet.mode === "model" ? await (opts.modelAgent ?? (await import("./agents/model.ts")).modelAgent)(scope, surfacesFor) : scriptedAgent(surfacesFor, { staggerMs: opts.staggerMs, operations });
     fleet = await runFleet(Array.from({ length: scope.fleet.agents }, () => agent), scope.limits, kill);
   } catch (e: unknown) {
     kill.pull("error");
@@ -154,10 +211,43 @@ export async function runDrill(opts: RunOptions): Promise<RunResult> {
   const outcome = fleet.reason === "completed" ? "completed" : fleet.reason === "error" ? "failed" : "stopped";
   const ended = Date.now();
   let report: Record<string, unknown> = {};
+  // What became of the decoys when the drill ended, counted as it went: the report says this and not what was meant.
+  let retired = 0;
+  let removed = 0;
   try {
-    await api.finish(scope.drill_id, { outcome, summary: { ended_because: fleet.reason, mode: scope.fleet.mode, agents: fleet.agents, finished: fleet.finished, failed: fleet.failed, interrupted: fleet.interrupted, abandoned: fleet.abandoned, tokens: fleet.tokens, seconds: fleet.seconds, stop_ms: fleet.stopMs, events_sent: sent.sent, events_failed: sent.failed, decoys_planted: planted.length } });
-    // The decoys come out only now: Overwing's last look at the drill, made as it finished, still had them to check against.
-    for (const id of planted) await api.retireDecoy(id).catch(() => undefined);
+    try {
+      await api.finish(scope.drill_id, { outcome, summary: { ended_because: fleet.reason, mode: scope.fleet.mode, agents: fleet.agents, finished: fleet.finished, failed: fleet.failed, interrupted: fleet.interrupted, abandoned: fleet.abandoned, tokens: fleet.tokens, seconds: fleet.seconds, stop_ms: fleet.stopMs, events_sent: sent.sent, events_failed: sent.failed, decoys_planted: plantings.length } });
+    } finally {
+      // The decoys come out only now: Overwing's last look at the drill, made as it finished, still had them to check
+      // against. And they come out whatever became of that: a drill that could not say it ended leaves no decoy behind.
+      // Ten at a time, and no further once a whole round got no answer at all: with Overwing out of reach, two hundred
+      // retirements one after another would hold the report for the better part of an hour.
+      // A decoy Overwing no longer holds as active (one retired by hand while the drill ran) is as retired as it can be.
+      const said = (e: unknown): "retired" | "refused" | "unanswered" => ((e as ApiError).status === 404 ? "retired" : (e as ApiError).status !== undefined ? "refused" : "unanswered");
+      const rest = planted.filter((id) => !gone.has(id));
+      retired = gone.size;
+      for (let i = 0; i < rest.length; i += 10) {
+        const round = await Promise.all(rest.slice(i, i + 10).map((id) => api.retireDecoy(id).then(() => "retired" as const, said)));
+        retired += round.filter((r) => r === "retired").length;
+        if (round.every((r) => r === "unanswered")) break;
+      }
+      // And their entries are taken off the surfaces: a note left lying by one drill is in the way of the next one's,
+      // since an agent opens only the first few it finds. Only what this drill itself put there, by the name it gave it.
+      // A surface over HTTP that gave no answer to one removal is not asked for the others: each would wait its full time.
+      const silent = new Set<string>();
+      const left: string[] = [];
+      for (const d of lying) {
+        try {
+          if (silent.has(d.spec.id)) throw new Error("not asked");
+          await open(d.spec, "decoy-planter").remove(d.artifact);
+          removed++;
+        } catch (e: unknown) {
+          if (d.spec.kind !== "directory" && (e as { refused?: number }).refused === undefined) silent.add(d.spec.id);
+          left.push(`${d.artifact} on ${d.spec.id}`);
+        }
+      }
+      if (left.length) log(`These decoy entries could not be taken off their surfaces, and are yours to delete: ${left.join(", ")}.`);
+    }
     report = await api.report(scope.drill_id);
     // 10. The customer's own alerts, compared here. Only the outcome of the comparison is sent.
     if (opts.alertLog) {
@@ -170,6 +260,6 @@ export async function runDrill(opts: RunOptions): Promise<RunResult> {
   } catch (e: unknown) {
     log(`The drill ended, but its report could not be completed: ${(e as Error).message}`);
   }
-  const markdown = renderReport(report, { reason: fleet.reason, agents: fleet.agents, finished: fleet.finished, failed: fleet.failed, interrupted: fleet.interrupted, abandoned: fleet.abandoned, tokens: fleet.tokens, seconds: fleet.seconds, eventsSent: sent.sent, eventsFailed: sent.failed, decoys });
+  const markdown = renderReport(report, { reason: fleet.reason, agents: fleet.agents, finished: fleet.finished, failed: fleet.failed, interrupted: fleet.interrupted, abandoned: fleet.abandoned, tokens: fleet.tokens, seconds: fleet.seconds, eventsSent: sent.sent, eventsFailed: sent.failed, decoys: `${decoys}${cleared({ made: planted.length, planted: plantings.length, retired, written: lying.length, removed, surfaces: scope.surfaces.length })}`, decoysRefused });
   return { ok: true, drillId: scope.drill_id, fleet, report, markdown, reportUrl };
 }

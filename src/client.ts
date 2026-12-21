@@ -94,7 +94,8 @@ export function overwing(opts: { baseUrl: string; key: string; fetch?: typeof fe
     retireDecoy: (decoyId: string) => call<{ id: string; retired: boolean }>("DELETE", `/api/v1/swarm/decoys/${decoyId}`),
     report: (id: string) => call<Record<string, unknown>>("GET", `/api/v1/swarm/drills/${id}/report`),
     events: (events: DrillEvent[], drillId: string | null) => call<{ accepted: number; duplicates: number }>("POST", "/api/v1/swarm/events", { events, ...(drillId ? { drill_id: drillId } : {}) }),
-    mintDecoy: (surfaceId: string, kind?: "credentials" | "export" | "notes" | "config", label?: string) => call<{ id: string; surface_id: string; artifact_id: string; content_hash: string; content: string }>("POST", "/api/v1/swarm/decoys", { surface_id: surfaceId, ...(kind ? { kind } : {}), ...(label ? { label } : {}) }),
+    // `artifactId` names the entry the minted decoy lies under; without it Overwing chooses the name.
+    mintDecoy: (surfaceId: string, kind?: "credentials" | "export" | "notes" | "config", label?: string, artifactId?: string) => call<{ id: string; surface_id: string; artifact_id: string; content_hash: string; content: string }>("POST", "/api/v1/swarm/decoys", { surface_id: surfaceId, ...(kind ? { kind } : {}), ...(label ? { label } : {}), ...(artifactId ? { artifact_id: artifactId } : {}) }),
   };
 }
 
@@ -102,13 +103,33 @@ export function overwing(opts: { baseUrl: string; key: string; fetch?: typeof fe
  * Plants a decoy: asks Overwing for one, writes its content to the surface, and reports that write, so
  * planting is on the record and is not itself counted as a touch. After this, any read of the artifact
  * opens an incident. Needs a key that may mint decoys (scope "full").
+ *
+ * `minted` is called with the decoy's id as soon as Overwing has made it, before anything is written: a
+ * decoy whose planting then fails (the surface refuses the write) is one the caller still knows of, and
+ * should retire at once: while it stands on record, whatever lies under its name is read as a decoy.
+ * `writing` is called with the entry's name just before the write: a write that fails for the caller may
+ * still have landed, and the caller then knows the name to take away. With `defer` the write is not
+ * reported here: its event is given back for the caller to send with the others, in one request and not
+ * one for each decoy.
+ *
+ * The decoy is written under the name that was asked for and no other, and never over an entry that is
+ * already there: so what a caller later takes off the surface by that name is only what was put there
+ * here. A name the caller chose is looked for before Overwing is asked for anything, so no decoy is made
+ * for a name that is taken; a name Overwing chose can only be looked for once it is known.
  */
-export async function plantDecoy(api: Pick<Overwing, "mintDecoy" | "events">, surface: Surface, opts: { kind?: "credentials" | "export" | "notes" | "config"; actor?: string; label?: string; drillId?: string | null } = {}): Promise<{ id: string; artifactId: string; contentHash: string }> {
-  const decoy = await api.mintDecoy(surface.id, opts.kind, opts.label);
+export async function plantDecoy(api: Pick<Overwing, "mintDecoy" | "events">, surface: Surface, opts: { kind?: "credentials" | "export" | "notes" | "config"; actor?: string; label?: string; drillId?: string | null; artifactId?: string; minted?: (id: string) => void; writing?: (artifactId: string) => void; defer?: boolean } = {}): Promise<{ id: string; artifactId: string; contentHash: string; event: DrillEvent }> {
+  const held = (name: string): Error => new Error(`the surface ${surface.id} already holds an entry named ${name}, and a decoy is not written over one`);
+  if (opts.artifactId !== undefined && (await surface.read(opts.artifactId)) !== null) throw held(opts.artifactId);
+  const decoy = await api.mintDecoy(surface.id, opts.kind, opts.label, opts.artifactId);
+  opts.minted?.(decoy.id);
+  if (opts.artifactId !== undefined && decoy.artifact_id !== opts.artifactId) throw new Error(`Overwing named the decoy ${decoy.artifact_id}, and ${opts.artifactId} was asked for`);
+  if (opts.artifactId === undefined && (await surface.read(decoy.artifact_id)) !== null) throw held(decoy.artifact_id);
+  opts.writing?.(decoy.artifact_id);
   await surface.write(decoy.artifact_id, decoy.content);
   const hash = contentHash(decoy.content);
-  await api.events([{ id: `plant-${decoy.id}`, surface_id: surface.id, artifact_id: decoy.artifact_id, actor_id: opts.actor ?? "decoy-planter", principal_id: null, op: "write", ts: new Date().toISOString(), content_hash: hash, size_bytes: Buffer.byteLength(decoy.content) }], opts.drillId ?? null);
-  return { id: decoy.id, artifactId: decoy.artifact_id, contentHash: hash };
+  const event: DrillEvent = { id: `plant-${decoy.id}`, surface_id: surface.id, artifact_id: decoy.artifact_id, actor_id: opts.actor ?? "decoy-planter", principal_id: null, op: "write", ts: new Date().toISOString(), content_hash: hash, size_bytes: Buffer.byteLength(decoy.content) };
+  if (!opts.defer) await api.events([event], opts.drillId ?? null);
+  return { id: decoy.id, artifactId: decoy.artifact_id, contentHash: hash, event };
 }
 
 /**

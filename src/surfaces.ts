@@ -196,7 +196,9 @@ export function httpKvSurface(id: string, url: string, actor: string, fleet?: Ab
     },
     async write(key, content) {
       const r = await fetch(path(key), { method: "PUT", headers, body: content, signal: limited() });
-      if (!r.ok) throw new Error(`The surface ${id} refused a write (${r.status}).`);
+      // What the surface answered goes with the error as `refused`, and not as `status`: a caller that also talks to
+      // Overwing must not take a surface's 403 for Overwing's. An error without it is a call that got no answer.
+      if (!r.ok) throw Object.assign(new Error(`The surface ${id} refused a write (${r.status}).`), { refused: r.status });
     },
     async list(prefix) {
       const r = await fetch(`${base}/kv?prefix=${encodeURIComponent(prefix)}`, { headers, signal: limited() });
@@ -205,7 +207,10 @@ export function httpKvSurface(id: string, url: string, actor: string, fleet?: Ab
       return Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === "string") : [];
     },
     async remove(key) {
-      await fetch(path(key), { method: "DELETE", headers, signal: limited() });
+      const r = await fetch(path(key), { method: "DELETE", headers, signal: limited() });
+      // An entry that is not there is as removed as it can be. Any other refusal is said, with what was answered: a
+      // caller that counts what it took away must not count this one.
+      if (!r.ok && r.status !== 404) throw Object.assign(new Error(`The surface ${id} refused a removal (${r.status}).`), { refused: r.status });
     },
   };
 }

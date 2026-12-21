@@ -9,10 +9,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Scope, SurfaceSpec } from "../src/scope.ts";
-import { directorySurface, surfaceOpener, type Surface } from "../src/surfaces.ts";
+import { directorySurface, httpKvSurface, surfaceOpener, type Surface } from "../src/surfaces.ts";
 
 type Place = { top: string; root: string; outside: string; surface: Surface; cleanup: () => Promise<void> };
 
@@ -210,6 +211,28 @@ describe("a directory surface and the links in it", { skip: process.platform ===
       assert.deepEqual(await surface.list(""), ["a.txt"]);
     } finally {
       await rm(top, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a key-value service over HTTP as a surface", () => {
+  it("says when a removal or a write was refused, and takes an entry that is not there as removed", async () => {
+    // A service that deletes one entry, has never had another, and refuses a third.
+    const server = createServer((req, res) => {
+      const status = req.method !== "DELETE" ? 405 : req.url === "/kv/notes/a.md" ? 204 : req.url === "/kv/notes/locked.md" ? 403 : 404;
+      res.writeHead(status).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      const surface = httpKvSurface("kv", `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`, "decoy-planter");
+      await surface.remove("notes/a.md");
+      await surface.remove("notes/never.md");
+      // What the surface answered is on the error as `refused`, never as `status`: that word is for what Overwing answered.
+      await assert.rejects(surface.remove("notes/locked.md"), (e: Error & { refused?: number; status?: number }) => e.refused === 403 && e.status === undefined && /The surface kv refused a removal \(403\)\./.test(e.message));
+      await assert.rejects(surface.write("notes/a.md", "x"), (e: Error & { refused?: number; status?: number }) => e.refused === 405 && e.status === undefined && /The surface kv refused a write \(405\)\./.test(e.message));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

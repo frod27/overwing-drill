@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CEILINGS, canonical, hostAllowed, newKeyPair, productionSigns, readPublicKey, scopeHash, scopeSummary, signScope, validateScope, verifySignedScope, type Scope } from "../src/scope.ts";
+import { AGENTS_PER_OPERATION, CEILINGS, canonical, hostAllowed, newKeyPair, operationPrefix, productionSigns, readPublicKey, scopeHash, scopeSummary, signScope, validateScope, verifySignedScope, type Scope } from "../src/scope.ts";
 
 const scope = (over: Partial<Scope> = {}): Scope => ({
   version: 1,
@@ -26,6 +26,33 @@ describe("a drill's scope", () => {
   it("accepts a complete scope and summarises it without its addresses", () => {
     assert.equal(validateScope(scope()).ok, true);
     assert.deepEqual(scopeSummary(scope()), { environment: "staging", hosts: ["kv.staging.internal:8080", "localhost:8787"], surfaces: ["scratch", "kv"], maxAgents: 8, maxTokens: 0, maxSeconds: 120 });
+  });
+
+  it("takes a number of operations for a scripted fleet large enough for them, and keeps it in the summary only then", () => {
+    const fleet = (agents: number, more: Record<string, unknown> = {}): Scope => scope({ limits: { max_agents: 100, max_tokens: 0, max_seconds: 120 }, fleet: { agents, mode: "scripted", ...more } as Scope["fleet"] });
+    // Absent: one operation, as it always was, and the summary says nothing of it.
+    assert.equal(validateScope(fleet(8)).ok, true);
+    assert.ok(!("operations" in scopeSummary(fleet(8))));
+    // Two to the ceiling, with six agents for each.
+    assert.equal(AGENTS_PER_OPERATION, 6);
+    assert.equal(validateScope(fleet(12, { operations: 2 })).ok, true);
+    assert.equal(validateScope(fleet(30, { operations: 5 })).ok, true);
+    assert.equal(validateScope(fleet(60, { operations: CEILINGS.operations })).ok, true);
+    assert.equal(scopeSummary(fleet(30, { operations: 5 })).operations, 5);
+    assert.match(invalid(fleet(29, { operations: 5 })), /fleet\.agents \(29\) is fewer than 6 for each of 5 operations \(30\)/);
+    assert.match(invalid(fleet(11, { operations: 2 })), /fewer than 6 for each of 2 operations/);
+    for (const not of [1, 0, -2, 2.5, CEILINGS.operations + 1, "3", null, true, [2]]) assert.match(invalid(fleet(100, { operations: not })), /fleet\.operations must be 2 to 10/, JSON.stringify(not));
+    // A model-driven fleet is one operation.
+    assert.match(invalid({ ...fleet(30, { operations: 3 }), limits: { max_agents: 100, max_tokens: 1000, max_seconds: 120 }, fleet: { agents: 30, mode: "model", operations: 3 }, model_host: "api.model.test" }), /fleet\.operations is for a scripted fleet/);
+    // The number is part of what is signed: a scope changed to another number no longer verifies.
+    const signed = signScope(fleet(30, { operations: 5 }), keys.privateKeyPem);
+    assert.equal(verifySignedScope(signed, keys.publicKeyPem, now).ok, true);
+    assert.equal(verifySignedScope({ ...signed, scope: { ...signed.scope, fleet: { ...signed.scope.fleet, operations: 2 } } }, keys.publicKeyPem, now).ok, false);
+    assert.equal(operationPrefix(3), "op-3/");
+    // A word the fleet does not know is refused: a misspelt one would otherwise be a drill other than the one meant.
+    assert.match(invalid(fleet(30, { operation: 5 })), /fleet: unknown field operation\./);
+    assert.match(invalid(fleet(8, { Operations: 2 })), /fleet: unknown field Operations\./);
+    assert.equal(validateScope(fleet(8, { seed: 3, model: "any" })).ok, true);
   });
 
   it("requires every part: hosts, surfaces, each limit, the fleet and an expiry", () => {

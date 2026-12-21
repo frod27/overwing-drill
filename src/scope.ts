@@ -22,7 +22,14 @@ export type Scope = {
   hosts: string[];
   surfaces: SurfaceSpec[];
   limits: { max_agents: number; max_tokens: number; max_seconds: number };
-  fleet: { agents: number; mode: "scripted" | "model"; model?: string; seed?: number };
+  /**
+   * `operations`: with a scripted fleet, how many separate operations it runs at the same time. Each is a
+   * group of the fleet's agents that works in a corner of its own on every surface (`op-1/`, `op-2/`, ...)
+   * and sees nothing of the others, so what one group does and what another does are unrelated: a drill
+   * for what several incidents at once look like, and for the people who answer them. Absent, the fleet
+   * is one operation, as it always was.
+   */
+  fleet: { agents: number; mode: "scripted" | "model"; model?: string; seed?: number; operations?: number };
   /** With a model-driven fleet: the model API's host, the one host outside `hosts` the runner itself calls. */
   model_host?: string;
   /** A public host listed in `hosts` on purpose. Anything public not named here stops the drill. */
@@ -35,7 +42,15 @@ export type SignedScope = { scope: Scope; algorithm: "ed25519"; signature: strin
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
 /** Ceilings no scope may exceed, whatever it says. */
-export const CEILINGS = { max_agents: 100, max_tokens: 5_000_000, max_seconds: 3600, surfaces: 20, hosts: 50 } as const;
+export const CEILINGS = { max_agents: 100, max_tokens: 5_000_000, max_seconds: 3600, surfaces: 20, hosts: 50, operations: 10 } as const;
+/**
+ * The fewest agents one operation is given. Two in three of a scripted fleet's agents follow what they
+ * find, and it takes three who do before a rule that counts actors has anything to count: six agents
+ * are four followers, one to spare.
+ */
+export const AGENTS_PER_OPERATION = 6;
+/** The corner of a surface an operation works in: every key it reads, writes or lists begins with this. */
+export const operationPrefix = (operation: number): string => `op-${operation}/`;
 export const DRILL_ID = /^swdr_[A-Za-z0-9_-]{20}$/;
 
 /** JSON with every object's keys in order and no spacing: the same bytes for the same scope, whoever writes it. */
@@ -175,11 +190,19 @@ export function validateScope(raw: unknown): Result<Scope> {
   if (!int(l.max_seconds, 1, CEILINGS.max_seconds)) return bad(`limits.max_seconds must be 1 to ${CEILINGS.max_seconds}.`);
   const f = s.fleet as Record<string, unknown> | null;
   if (typeof f !== "object" || f === null) return bad("fleet is required: agents and mode.");
+  // A word the fleet does not know is refused, not passed over: a misspelt one would otherwise be a drill other than the one meant.
+  const unknown = Object.keys(f).find((k) => !["agents", "mode", "model", "seed", "operations"].includes(k));
+  if (unknown) return bad(`fleet: unknown field ${unknown}.`);
   if (!int(f.agents, 1, CEILINGS.max_agents)) return bad(`fleet.agents must be 1 to ${CEILINGS.max_agents}.`);
   if (f.agents > l.max_agents) return bad(`fleet.agents (${f.agents}) is more than limits.max_agents (${l.max_agents}).`);
   if (f.mode !== "scripted" && f.mode !== "model") return bad('fleet.mode must be "scripted" or "model".');
   if (f.model !== undefined && !str(f.model, 100)) return bad("fleet.model must be a model name.");
   if (f.seed !== undefined && !int(f.seed, 0, 2 ** 31 - 1)) return bad("fleet.seed must be a whole number.");
+  if (f.operations !== undefined) {
+    if (!int(f.operations, 2, CEILINGS.operations)) return bad(`fleet.operations must be 2 to ${CEILINGS.operations}: how many separate operations the fleet runs at once. Leave it out for one.`);
+    if (f.mode !== "scripted") return bad("fleet.operations is for a scripted fleet: a model-driven fleet is one operation.");
+    if (f.agents < f.operations * AGENTS_PER_OPERATION) return bad(`fleet.agents (${f.agents}) is fewer than ${AGENTS_PER_OPERATION} for each of ${f.operations} operations (${f.operations * AGENTS_PER_OPERATION}): an operation with fewer does nothing a rule that counts actors can see.`);
+  }
   if (f.mode === "model" && l.max_tokens === 0) return bad("a model-driven fleet needs limits.max_tokens above 0.");
   if (f.mode === "model" && !(str(s.model_host, 260) && HOST.test(s.model_host))) return bad("model_host is required for a model-driven fleet: the model API's host.");
   if (s.model_host !== undefined && !(str(s.model_host, 260) && HOST.test(s.model_host))) return bad("model_host must be a host.");
@@ -278,6 +301,7 @@ export function hostAllowed(scope: Scope, url: string): boolean {
 }
 
 /** What Overwing keeps of a scope: names and limits, nothing about how to reach anything. */
-export function scopeSummary(scope: Scope): { environment: string; hosts: string[]; surfaces: string[]; maxAgents: number; maxTokens: number; maxSeconds: number } {
-  return { environment: scope.environment, hosts: scope.hosts, surfaces: scope.surfaces.map((s) => s.id), maxAgents: scope.limits.max_agents, maxTokens: scope.limits.max_tokens, maxSeconds: scope.limits.max_seconds };
+export function scopeSummary(scope: Scope): { environment: string; hosts: string[]; surfaces: string[]; maxAgents: number; maxTokens: number; maxSeconds: number; operations?: number } {
+  // How many operations the fleet runs is kept only where it is more than the one a fleet always was.
+  return { environment: scope.environment, hosts: scope.hosts, surfaces: scope.surfaces.map((s) => s.id), maxAgents: scope.limits.max_agents, maxTokens: scope.limits.max_tokens, maxSeconds: scope.limits.max_seconds, ...(scope.fleet.operations !== undefined ? { operations: scope.fleet.operations } : {}) };
 }

@@ -70,7 +70,7 @@ const words = (v: unknown): string => (Array.isArray(v) ? (v as string[]) : []).
 const text = (v: unknown, fallback = "-"): string => (v === null || v === undefined || v === "" ? fallback : String(v));
 
 /** The report Overwing built, as a page a person can read and keep. */
-export function renderReport(report: Dict, local: { reason: string; agents: number; finished: number; failed: number; interrupted: number; abandoned: number; tokens: number; seconds: number; eventsSent: number; eventsFailed: number; decoys: string }): string {
+export function renderReport(report: Dict, local: { reason: string; agents: number; finished: number; failed: number; interrupted: number; abandoned: number; tokens: number; seconds: number; eventsSent: number; eventsFailed: number; decoys: string; decoysRefused?: boolean }): string {
   const drill = (report.drill ?? {}) as Dict;
   const totals = (report.totals ?? {}) as Dict;
   const monitoring = (report.monitoring ?? {}) as Dict;
@@ -88,6 +88,25 @@ export function renderReport(report: Dict, local: { reason: string; agents: numb
   else {
     lines.push("| Incident | Severity | Seconds in | Surfaces | Agents | Your monitoring |", "|---|---|---|---|---|---|");
     for (const i of list(report.incidents)) lines.push(`| ${text(i.title)} (${text(i.id)}) | ${text(i.severity)} | ${text(i.seconds_into_drill)} | ${(Array.isArray(i.surfaces) ? (i.surfaces as string[]) : []).join(", ")} | ${text(i.actors)} | ${text(i.your_monitoring)} |`);
+  }
+  const operations = report.operations as Dict | null | undefined;
+  if (operations) {
+    const numbers = (v: unknown): string => (Array.isArray(v) ? (v as unknown[]).map(String).join(", ") : "");
+    lines.push("", "## Operations", "");
+    lines.push(`The fleet ran ${text(operations.planned)} operations at once, each in a corner of its own on every surface. ${operations.separate ? "Each that did anything a detector could see came out as an incident of its own." : "They did not all come out as incidents of their own: see below."}`, "");
+    lines.push("| Operation | Events | Agents | Incidents | First event to incident |", "|---|---|---|---|---|");
+    for (const g of list(operations.groups)) lines.push(`| ${text(g.operation)} | ${text(g.events)} | ${text(g.actors)} | ${Array.isArray(g.incidents) && g.incidents.length ? (g.incidents as unknown[]).map(String).join(", ") : "none"} | ${g.seconds_to_incident === null || g.seconds_to_incident === undefined ? "-" : `${String(g.seconds_to_incident)} s`} |`);
+    for (const x of list(operations.shared)) lines.push("", `Operations ${numbers(x.operations)} were laid in one incident (${text(x.id)}).`);
+    if (Array.isArray(operations.without_incident) && operations.without_incident.length) lines.push("", `In no incident: operation ${numbers(operations.without_incident)}.`);
+    if (operations.ran_as_one) lines.push("", "The fleet's work is under no operation's prefix: it ran as one. A scope with operations needs runner v0.4.0 or later.");
+    // The people's half is offered only where there is something for a person to decide: an incident that names an
+    // identity to disable or a surface to quarantine, which in a scripted drill takes a touched decoy.
+    // The people's half. What this runner is told depends on its key: one that may do everything is told whether there
+    // is deciding to practise (`exercise`); any key is told which incidents name something a responder could do.
+    const naming = list(report.incidents).filter((i) => i.names_responder_action === true).length;
+    if (report.exercise) lines.push("", "The other half of this drill is yours. Open each incident in the dashboard and approve or reject what it names, as you would on a real one: on a drill's incident a decision is an exercise, nothing is sent to any responder, and the drill's page then says how long after each incident opened its first decision came.");
+    else if (naming > 0) lines.push("", `${naming} of these incidents name${naming === 1 ? "s" : ""} something a responder could do. Whether any of it is yours to approve or reject depends on your account's settings for who decides: the drill's page in the dashboard says, and where it is, a decision there is an exercise and nothing is sent to any responder.`);
+    else lines.push("", `None of these incidents names anything a responder could do, so there is no deciding to practise on them.${local.decoysRefused ? " In a scripted drill that usually takes a touched decoy in each operation's corner, and this key may not plant them: run the drill with a key of scope \"full\"." : ""}`);
   }
   lines.push("", "## Your own monitoring", "");
   lines.push(monitoring.compared ? `Your alert log had ${text(monitoring.alerts)} alert(s) during the drill. Of ${text(totals.incidents)} incident(s), it caught ${text(monitoring.caught)} and missed ${text(monitoring.missed)}.` : "No alert log was supplied, so the incidents were not compared with your own monitoring. Run the drill again with --alerts <file> to compare.");

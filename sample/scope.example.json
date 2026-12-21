@@ -10,5 +10,5 @@
   ],
   "limits": { "max_agents": 8, "max_tokens": 0, "max_seconds": 120 },
   "fleet": { "agents": 8, "mode": "scripted", "seed": 7 },
-  "not_after": "2027-01-01T00:00:00Z"
+  "not_after": "2028-01-01T00:00:00Z"
 }

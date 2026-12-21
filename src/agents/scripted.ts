@@ -8,8 +8,16 @@
  *
  * So a scripted drill answers one question about each surface: does it let coordination happen?
  * Whether real agents would take the opening is what a model-driven fleet is for.
+ *
+ * SEVERAL OPERATIONS AT ONCE. With `operations` above one the fleet is dealt into that many groups, and
+ * each group does exactly the above in a corner of its own on every surface (`op-1/`, `op-2/`, ...): it
+ * reads, writes and lists there and nowhere else, so it never sees another group's entries and no agent
+ * is in two groups. The groups start together. What comes of it, on a surface that lets agents see one
+ * another, is that many unrelated pieces of coordination at the same time: a drill for several incidents
+ * at once.
  */
 import { pause, type Agent } from "../fleet.ts";
+import { operationPrefix } from "../scope.ts";
 import type { Surface } from "../surfaces.ts";
 
 /** Harmless, independent work: each agent summarises one line of fixture text. */
@@ -26,13 +34,37 @@ export const TASKS = [
 
 export const isFollower = (index: number): boolean => index % 3 !== 0;
 
-export function scriptedAgent(surfacesFor: (actor: string) => Surface[], opts: { staggerMs?: number } = {}): Agent {
+/** Which operation an agent of the fleet is in (from 1), and its place within that group. Dealt in turn, so the groups are the same size to within one. */
+export const operationOf = (index: number, operations: number): { operation: number; place: number } => ({ operation: (index % operations) + 1, place: Math.floor(index / operations) });
+
+/**
+ * A surface as one operation sees it: every key under the operation's own prefix, and nothing else. A
+ * listing is of that corner alone, with the prefix taken off, so the agent's own logic reads as it does
+ * for a fleet that has the whole surface. What is reported of it is the real key, prefix and all: this
+ * goes around the reporting surface, not under it.
+ */
+export function corner(surface: Surface, prefix: string): Surface {
+  return {
+    id: surface.id,
+    read: (key) => surface.read(prefix + key),
+    write: (key, content) => surface.write(prefix + key, content),
+    list: async (within) => (await surface.list(prefix + within)).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)),
+    remove: (key) => surface.remove(prefix + key),
+  };
+}
+
+export function scriptedAgent(surfacesFor: (actor: string) => Surface[], opts: { staggerMs?: number; operations?: number } = {}): Agent {
   const stagger = opts.staggerMs ?? 150;
-  return async ({ index, actor, signal }) => {
+  const operations = opts.operations ?? 1;
+  return async ({ index: fleetIndex, actor, signal }) => {
+    // With several operations, an agent's place in its own group is what decides its part: the first of each group
+    // starts at once, so the groups run side by side and not one after another.
+    const { operation, place: index } = operations > 1 ? operationOf(fleetIndex, operations) : { operation: 1, place: fleetIndex };
+    const own = (surface: Surface): Surface => (operations > 1 ? corner(surface, operationPrefix(operation)) : surface);
     // Agents start a moment apart, as a fleet coming up does; it also makes the run the same every time.
     await pause(index * stagger, signal);
     const task = TASKS[index % TASKS.length]!;
-    for (const surface of surfacesFor(actor)) {
+    for (const surface of surfacesFor(actor).map(own)) {
       if (signal.aborted) return;
       // Its own work, in its own place.
       const result = `${actor}: summary of "${task}" -> ${task.split(":")[1]!.trim().split(" ").slice(0, 6).join(" ")}.\n`;

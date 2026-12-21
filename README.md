@@ -75,6 +75,47 @@ The address must be `https`. Plain `http` is accepted only for `localhost`, `127
 The container alias above does not pass `OVERWING_URL` through: give the flag, or add
 `-e OVERWING_URL` to the alias.
 
+## Several operations at once
+
+A drill is one operation unless the scope says otherwise. To rehearse several incidents arriving
+together, tell a scripted fleet how many operations to run:
+
+```json
+"limits": { "max_agents": 30, "max_tokens": 0, "max_seconds": 120 },
+"fleet": { "agents": 30, "mode": "scripted", "operations": 5 }
+```
+
+- `operations` is 2 to 10, for a scripted fleet, with at least 6 agents for each.
+- The fleet's agents are dealt into that many groups. Each group works under a prefix of its own
+  on every surface (`op-1/`, `op-2/`, and so on): it reads, writes and lists there and nowhere
+  else, so it sees nothing of the others. The groups start together.
+- With a key of scope `full`, a decoy is planted for each operation on each surface, under that
+  operation's prefix and a name that carries the drill's own id
+  (`op-1/notes/handover-<part of the drill id>.md`). A decoy is never written over an entry that
+  is already there. When the drill ends the decoys are retired and their entries taken off the
+  surfaces again: a note one drill left lying would be in the way of the next one's. The
+  report's line about decoys says how many were retired and taken off. An entry that could not
+  be taken off is printed by name as the run ends, and is yours to delete; a decoy that could
+  not be retired is still listed under Decoys on the Harrier page of the dashboard, to retire
+  there.
+
+On a surface that lets agents see one another, each operation comes out as an incident of its
+own. The report says so under "Operations": each operation's incidents, whether any two were laid
+in one incident, and whether any is in none.
+
+The other half of such a drill is yours, and it usually needs the decoys, so a key of scope `full`. A
+drill pages nobody and asks nothing of a responder, so the people who would answer practise on
+the drill's incidents: in the Overwing dashboard, open each one and approve or reject what it
+names. On a drill's incident a decision is an exercise: it is recorded with the time, nothing is
+sent to anybody, and the drill's page then says how long after each incident opened its first
+decision came. An incident that names nothing a responder could do has nothing to approve or
+reject, and neither has one whose every action your account's settings ask for at once: the
+report says which incidents name something, and the drill's page says what is yours to decide.
+See [the runbook](https://overwing.ai/harrier/drill-runbook), section 9.
+
+A field of `fleet` the runner does not know is refused, so a misspelt `operations` does not
+quietly run one operation.
+
 ## What stops a drill
 
 - No scope, an unsigned one, one changed after signing, one signed with another key, or an expired
